@@ -1,0 +1,63 @@
+workflows:
+  guanxing-unsigned:
+    name: 观星 iOS 未签名包
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    environment:
+      vars:
+        UPSTREAM_REPO: "https://github.com/waiwaicai/GuanXing.git"
+        APP_NAME: "GuanXing"
+    scripts:
+      - name: 检查并清理磁盘空间
+        script: |
+          set -x
+          df -h /
+          sudo rm -rf /Library/Developer/CoreSimulator/Profiles/Runtimes/* || true
+          rm -rf "$HOME/Library/Developer/Xcode/DerivedData"/* || true
+          df -h /
+
+      - name: 拉取源码并用 XcodeGen 生成工程
+        script: |
+          set -e
+          xcodebuild -version
+          rm -rf app
+          git clone --depth 1 "$UPSTREAM_REPO" app
+          cd app
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen --version
+          xcodegen generate
+          xcodebuild -list -project GuanXing.xcodeproj
+
+      - name: 编译未签名 .app
+        script: |
+          set -e
+          cd app
+          xcodebuild build \
+            -project GuanXing.xcodeproj \
+            -scheme GuanXing \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination "generic/platform=iOS" \
+            -derivedDataPath build/derived \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" CODE_SIGN_ENTITLEMENTS=""
+
+      - name: 打包未签名 IPA
+        script: |
+          set -e
+          cd app
+          APP=$(find build/derived/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" | head -1)
+          if [ -z "$APP" ]; then echo ".app 未生成"; exit 1; fi
+          echo "app=$APP"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$APP/Info.plist" || true
+          /usr/libexec/PlistBuddy -c "Print :MinimumOSVersion" "$APP/Info.plist" || true
+          rm -rf pkg && mkdir -p pkg/Payload
+          cp -R "$APP" pkg/Payload/
+          (cd pkg && zip -qry "../${APP_NAME}-unsigned.ipa" Payload)
+          ls -lh "${APP_NAME}-unsigned.ipa"
+          shasum -a 256 "${APP_NAME}-unsigned.ipa"
+
+    artifacts:
+      - app/GuanXing-unsigned.ipa
